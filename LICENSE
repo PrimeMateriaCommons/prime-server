@@ -1,0 +1,24 @@
+THE PRIME MATERIA OPEN SOURCE & NO-THIRD-PARTY-SERVICE LICENSE
+Version: 0.1.0-pre-release
+Steward: Prime Materia Commons & Citizen Gardens
+
+1. Open Source Grant
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software, contracts, and associated documentation files (the "Software"),
+to use, copy, modify, merge, and distribute the Software for local, research,
+personal, or internal organizational execution, subject to the conditions below.
+
+2. Third-Party Hosted Service Restriction (No SaaS / Managed Offering)
+Third parties are expressly barred from offering the Software, or any
+substantial portion or hosted derivative of it, as a commercial or public
+hosted service, Software-as-a-Service (SaaS), managed API, or cloud platform
+to external users without a separate written agreement with the Steward.
+
+3. Attribution & Integrity
+- Retain this license notice and the Ξ-Constitution in all distributions.
+- Preserve the `NOT_EVALUATED` verdict and residual register disclosures;
+  do not misrepresent un-evaluated artifacts as externally certified.
+
+4. Disclaimer
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED.

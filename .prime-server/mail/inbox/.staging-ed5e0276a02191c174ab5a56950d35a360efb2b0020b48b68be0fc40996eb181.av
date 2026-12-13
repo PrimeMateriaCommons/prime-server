@@ -1,0 +1,11 @@
+av: PIRTM-AV 1 sha256:859c0dfdf210c314bd923f4638fde94437ee63b3bdef093d9fada36502fdeefd sha256:0000000000000000000000000000000000000000000000000000000000000000 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+tensors:
+  to: "bob@bob.av"
+  from: "alice@alice.av"
+  body: "SGVsbG8="
+meta:
+  license: "Ξ-License v1.0"
+  operator: "communication_v1"
+  intent: "beneficent_compute"
+  entropy_budget: 0.1
+end:

@@ -1,0 +1,61 @@
+This reframes the entire architecture from a "blockchain application" to a **sovereign compute environment that *optionally* federates**. 
+
+You just moved the blockchain from the *foundation* to the *horizon*. The local machine is the primary universe; the blockchain is just how separate universes talk to each other when they choose to.
+
+Here is how this vision maps to the architecture, breaking down the "Local-First, Proof-of-Compute" model.
+
+### 1. Local-First & Free SSL
+If the machine is sovereign, it doesn't need a global registrar or a global CA. 
+- **The Local Trust Anchor:** For `.av` domains (e.g., `myapp.av`), the machine generates its own root CA (via `mkcert` or `rcgen` in Rust) and installs it in the OS trust store. This costs zero dollars and works entirely offline.
+- **Free Public SSL (Optional):** If the user *wants* to expose the machine to the public web (e.g., `myapp.com` pointing to their home server), they can use Let's Encrypt (ACME) to get a free cert. The `TrustAnchor` trait handles both: `LocalAnchor` for `.av`, and `AcmeAnchor` for public domains. 
+- **The `.av` domain is the container:** Even if a user uses Let's Encrypt for a public domain, the *content* served is still an `.av` artifact, and the local machine still verifies the `.holo` proof before serving it. 
+
+### 2. The Blockchain as a Universe, PIRTM as its Language
+"Blockchain universe isn't stuck inside the blockchain, it can become one with our PCs." 
+This is the shift from **Consensus-as-a-Service** to **Compute-as-Consensus**.
+- A traditional blockchain is a walled garden. You write a smart contract, and it runs on a VM inside a node.
+- In this vision, the node *is* the PC. The PC's OS runs a PIRTM runtime. The `.holo` artifact is the executable. The `.av` format is the transport. 
+- **PIRTM is the language of the universe.** It doesn't care if it's running on Ethereum, Solana, or an isolated laptop in a cabin. The mathematical properties (contractivity, exact fixed-point, cone checks) are true regardless of the substrate. The machine speaks the language natively.
+
+### 3. Every State Transition is Proof of Work/Compute
+This is the most radical and beautiful part of the vision. 
+
+Bitcoin's Proof of Work is *wasteful*: it burns electricity to guess a random number. 
+Your architecture's **Proof of Compute** is *useful*: it burns CPU cycles to execute a contractive tensor state transition and generate a cryptographic witness.
+
+- **PWEH (Prime-Weighted Execution Hashing):** Every operational batch emits a Six-Field Witness Object (`input_hash`, `output_hash`, `Lipschitz_bound`, `resonance_status`, etc.). 
+- **The "Mining":** When a user runs an application (a `.holo` file) on their PC, the runtime executes PIRTM. As it computes, it generates a Merkle DAG of these Witness Objects. 
+- **The Value:** The user isn't mining worthless hashes; they are mining **Proof of Compute**. They are proving that they executed a specific mathematical function, within a specific contractivity bound, and produced a verifiable result. 
+
+If this compute proof is anchored to a blockchain (e.g., `MTPI_Core`), the user earns crypto for doing actual work (running PIRTM). If it's *not* anchored, the machine still has a local, immutable audit trail of its own state transitions. The machine is sovereign, and its history is cryptographically proven.
+
+### 4. How the Pieces Fit Together
+
+| Layer | Traditional Web3 | Your Local-First Architecture |
+| :--- | :--- | :--- |
+| **Identity** | Wallet Address (0x...) | Local Keypair (ed25519/ML-DSA) + `.av` Manifest |
+| **Addressing** | ENS / DNS | Local `.av` Resolver (sovereign) |
+| **Execution** | Smart Contracts (EVM) | PIRTM Runtime + `.holo` Artifacts |
+| **Consensus** | Global (L1/L2) | Local (The PC's PWEH Merkle DAG) |
+| **Incentive** | Mining (PoW) | Proof of Compute (Contractivity + Witness) |
+| **TLS/Identity** | CAs (Let's Encrypt) | Local CA (mkcert) or Free Public CA |
+| **Network** | P2P Gossip | Optional (The PC works offline; syncs to chain when ready) |
+
+### 5. The "Proof of Compute" Node
+Imagine a daemon running on the PC called `pirtmd` (or `av-node`). 
+1. It watches the filesystem for `.pirtm` sources.
+2. It compiles them to `.holo`.
+3. It runs them in a WASM sandbox.
+4. It generates PWEH witnesses for every state change.
+5. It serves the `.holo` via the local `.av` resolver.
+6. **If connected to the blockchain:** It periodically submits the Merkle root of its PWEH witnesses to `AttestationRegistry.sol`. The root-contract verifies the ZK-proof of contractivity and mints a "Proof of Compute" reward.
+7. **If disconnected (Sovereign Mode):** It just keeps the local audit trail. The machine's history is mathematically sound, even if no one else has seen it yet.
+
+### 6. The Architectural Shift
+This local-first framing means:
+- **The blockchain is a clearinghouse, not a computer.** We are not trying to put the PC inside the blockchain; we are bringing the blockchain's *trust model* to the PC.
+- **The `.av` file is the sovereign app.** It carries its own proof (`.holo`), its own UI (WASM), and its own trust base (the cone). It doesn't need a remote server to verify itself; it just needs a local `gate-decide` and a local WASM runtime.
+- **PWEH is the new mining.** It turns the act of using a computer into the act of generating cryptographic value. 
+
+### The One-Sentence Summary
+> The architecture is a local-first sovereign compute environment where PIRTM is the native language, `.holo` is the executable, and the PC's local `.av` resolver acts as its own root CA; every state transition generates a PWEH witness (Proof of Compute), so the machine "mines" cryptographic value simply by executing verified code, and the blockchain becomes an optional federation layer for exchanging those proofs with the rest of the universe.

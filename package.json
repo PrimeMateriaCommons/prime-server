@@ -1,0 +1,17 @@
+{
+  "name": "prime-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-First Sovereign Compute & Proof-of-Compute Server (pirtmd / av-node)",
+  "scripts": {
+    "build": "tsc",
+    "start": "node --experimental-strip-types src/main.ts",
+    "trust": "node --experimental-strip-types src/trust/install.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

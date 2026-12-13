@@ -1,0 +1,9 @@
+av: PIRTM-AV 1 sha256:652c2874111380372d67abbfba7d2b7748ea35a5ec0587f43a6917c4ef021bdc sha256:0000000000000000000000000000000000000000000000000000000000000000 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+tensors:
+  x: 1
+meta:
+  license: "Ξ-License v1.0"
+  operator: "xi_cursor_standard_v1"
+  intent: "beneficent_compute"
+  entropy_budget: 0.2
+end:

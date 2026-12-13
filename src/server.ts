@@ -1,0 +1,441 @@
+import { createHash } from 'node:crypto';
+import { ChainTrustAnchor } from './trust/chainAnchor.ts';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer, request as httpRequest, IncomingMessage, Server, ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { join } from 'node:path';
+import { MerkleDag } from './pweh/witness.ts';
+import { AvResolver, HOST_BOT_BUDGET_MANIFEST, type HoloArtifact, PirtmRuntime } from './runtime/av_resolver.ts';
+import { LocalAnchor } from './trust/anchor.ts';
+import { GatewayTrust } from './trust/gateway.ts';
+export interface PrimeServerConfig {
+  host?: string;
+  port?: number;
+  dataDir: string;
+  tls?: boolean;
+  defaultDomain?: string;
+  upstreamUrl?: string;
+}
+
+export interface PrimeServerInstance {
+  server: Server;
+  dag: MerkleDag;
+  resolver: AvResolver;
+  runtime: PirtmRuntime;
+  anchor: LocalAnchor;
+  close: () => Promise<void>;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body, null, 2);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+export async function createPrimeServer(config: PrimeServerConfig): Promise<PrimeServerInstance> {
+  const dag = new MerkleDag(join(config.dataDir, 'witness-dag.jsonl'));
+  const resolver = new AvResolver();
+  const runtime = new PirtmRuntime(resolver, dag);
+  const anchor = new LocalAnchor(config.dataDir);
+  const gatewayTrust = new GatewayTrust(join(config.dataDir, 'gateway-trust'));
+
+  // Register default sovereign .av artifact
+  const defaultDomain = config.defaultDomain ?? 'prime.av';
+  await resolver.register({
+    id: 'holo-prime-materia-v1',
+    domain: defaultDomain,
+    lipschitzBound: 0.5,
+    coneVerified: true,
+    entrypoint: 'pirtm_main',
+    payload: { name: 'Prime Materia Sovereign Node', version: '0.1.0' },
+  });
+
+  const requestHandler = async (req: IncomingMessage, res: ServerResponse) => {
+    try {
+      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+
+      if (req.method === 'GET' && url.pathname === '/health') {
+        return sendJson(res, 200, {
+          status: 'ok',
+          mode: 'sovereign',
+          botBudgetManifest: HOST_BOT_BUDGET_MANIFEST,
+          merkleRoot: dag.root,
+          witnessCount: dag.size,
+          domains: resolver.listDomains(),
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/dag') {
+        return sendJson(res, 200, {
+          merkleRoot: dag.root,
+          integrityValid: dag.verifyIntegrity(),
+          size: dag.size,
+          nodes: dag.getAll(),
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/federation/anchor') {
+        try {
+          const avRoot = path.resolve(process.cwd(), '../.av');
+          const catalog = JSON.parse(readFileSync(path.join(avRoot, 'artifacts.av'), 'utf8'));
+          const dagRoot = String(catalog.dag_ref?.dag_root ?? catalog.dag_root ?? '');
+          const anchor = new ChainTrustAnchor(process.env.NODE_REGISTRY_ADDRESS ?? '0x0000000000000000000000000000000000000000');
+          const txHash = await anchor.anchorDagRoot(process.env.NODE_ADDRESS ?? '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', dagRoot);
+          return sendJson(res, 200, { status: 'ANCHORED', txHash, dagRoot });
+        } catch {
+          return sendJson(res, 503, { error: 'CHAIN_UNAVAILABLE', message: 'Could not reach local Anvil node at 127.0.0.1:8545.' });
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname.startsWith('/api/federation/verify/')) {
+        try {
+          const peerAddr = url.pathname.slice('/api/federation/verify/'.length);
+          const avRoot = path.resolve(process.cwd(), '../.av');
+          const catalog = JSON.parse(readFileSync(path.join(avRoot, 'artifacts.av'), 'utf8'));
+          const localRoot = String(catalog.dag_ref?.dag_root ?? catalog.dag_root ?? '');
+          const anchor = new ChainTrustAnchor(process.env.NODE_REGISTRY_ADDRESS ?? '0x0000000000000000000000000000000000000000');
+          const verified = await anchor.verifyRoot(peerAddr, localRoot);
+          return sendJson(res, 200, { verified, localRoot });
+        } catch {
+          return sendJson(res, 503, { error: 'CHAIN_UNAVAILABLE' });
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/sqd/generate') {
+        try {
+          const scriptPath = path.resolve(process.cwd(), 'scripts', 'generate_q_sqd.py');
+          const output = execFileSync('python3', [scriptPath], { encoding: 'utf8' });
+          const q_sqd = JSON.parse(output);
+          return sendJson(res, 200, { status: 'GENERATED', q_sqd });
+        } catch (err) {
+          return sendJson(res, 500, { error: 'QISKIT_FAILED', message: String(err) });
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/attestations') {
+        const avRoot = path.resolve(process.cwd(), '../.av');
+        const catalogPath = path.join(avRoot, 'artifacts.av');
+        const sigPath = path.join(avRoot, 'artifacts.av.sig');
+        const pubPath = path.join(avRoot, 'keys', 'ml-dsa-87-public.pem');
+        if (!fs.existsSync(catalogPath)) {
+          return sendJson(res, 404, { error: 'artifacts.av not found' });
+        }
+        const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+        let verified = false;
+        try {
+          const { execFileSync } = await import('node:child_process');
+          execFileSync('openssl', ['pkeyutl', '-verify', '-pubin', '-inkey', pubPath, '-in', catalogPath, '-sigfile', sigPath], { stdio: 'pipe' });
+          verified = true;
+        } catch {
+          verified = false;
+        }
+        return sendJson(res, verified ? 200 : 403, {
+          verified,
+          verdict: catalog.verdict ?? 'NOT_EVALUATED',
+          dag_ref: catalog.dag_ref ?? null,
+          catalog,
+        });
+      }
+
+      // CSL-gated Sovereign Email dropbox (POST /api/mail/deliver)
+      if (req.method === 'POST' && url.pathname === '/api/mail/deliver') {
+        const body = await readJsonBody(req);
+        const gatewayId = String(body.gateway_id ?? '');
+        const signature = String(body.signature ?? '');
+        const avContent = String(body.av ?? '');
+        if (!avContent.trim()) {
+          return sendJson(res, 400, { error: 'Missing email.av payload' });
+        }
+        // Gateway trust: pinned key + revocation (fail-closed)
+        if (!gatewayId || !gatewayTrust.verifyInbound(gatewayId, signature, avContent)) {
+          return sendJson(res, 403, { error: 'UNTRUSTED_GATEWAY' });
+        }
+        if (gatewayTrust.isRevoked(gatewayId)) {
+          return sendJson(res, 403, { error: 'GATEWAY_REVOKED' });
+        }
+        // Metadata checks (via / bot_budget)
+        let meta: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(avContent) as Record<string, unknown>;
+          meta = (parsed.meta && typeof parsed.meta === 'object') ? parsed.meta as Record<string, unknown> : {};
+        } catch { /* treat as raw .av; skip json meta */ }
+        const via = String(meta.via ?? '');
+        const botBudget = Number(meta.bot_budget ?? 0);
+        if (via && via !== gatewayId) {
+          return sendJson(res, 400, { error: 'METADATA_MISMATCH' });
+        }
+        if (botBudget > 10) {
+          return sendJson(res, 403, { error: 'BOT_BUDGET_EXCEEDED' });
+        }
+        // Replay protection
+        const inboxDir = join(config.dataDir, 'mail', 'inbox');
+        mkdirSync(inboxDir, { recursive: true });
+        const digest = createHash('sha256').update(avContent, 'utf8').digest('hex');
+        if (existsSync(join(inboxDir, `${digest}.av`))) {
+          return sendJson(res, 409, { error: 'REPLAY_DETECTED' });
+        }
+        const tmpPath = join(inboxDir, `.staging-${digest}.av`);
+        writeFileSync(tmpPath, avContent, 'utf8');
+        const validatorBin = process.env.AV_SCHEMA_VALIDATE
+          ?? join(process.cwd(), '../prime-forge/crates/target/debug/av-schema-validate');
+        try {
+          execFileSync(validatorBin, ['--csl', '--quantum', tmpPath], { stdio: 'pipe' });
+        } catch (err: unknown) {
+          const msg = err && typeof err === 'object' && 'stderr' in err
+            ? String((err as { stderr: Buffer }).stderr)
+            : 'CSL gate rejected email.av';
+          return sendJson(res, 403, { error: 'CSL gate rejected email.av', detail: msg });
+        }
+        const finalPath = join(inboxDir, `${digest}.av`);
+        writeFileSync(finalPath, avContent, 'utf8');
+        return sendJson(res, 200, { status: 'delivered', digest: `sha256:${digest}` });
+      }
+
+      // Vault-gated Local Lineage API (/api/domains*)
+      if (url.pathname.startsWith('/api/domains')) {
+        const expectedSession = process.env.PRIME_VAULT_SESSION ?? 'sovereign-vault-dev';
+        const provided = req.headers['x-av-session'];
+        if (provided !== expectedSession) {
+          return sendJson(res, 401, { error: 'Unauthorized: valid X-AV-Session required' });
+        }
+        const domainsDir = join(config.dataDir, 'domains');
+        mkdirSync(domainsDir, { recursive: true });
+
+        if (req.method === 'GET' && url.pathname === '/api/domains') {
+          const domains = readdirSync(domainsDir)
+            .filter((f) => f.endsWith('.json'))
+            .map((f) => JSON.parse(readFileSync(join(domainsDir, f), 'utf8')));
+          return sendJson(res, 200, { domains });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/domains/retract') {
+          const body = await readJsonBody(req);
+          const domain = String(body.domain ?? '');
+          if (!domain.endsWith('.av')) {
+            return sendJson(res, 400, { error: 'Invalid .av domain' });
+          }
+          const manifest = {
+            domain,
+            mode: 'tombstone',
+            tombstone: {
+              reason: String(body.reason ?? 'Local retraction'),
+              timestamp: new Date().toISOString(),
+            },
+          };
+          writeFileSync(join(domainsDir, `${domain}.json`), JSON.stringify(manifest, null, 2));
+          return sendJson(res, 200, manifest);
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/domains/publish') {
+          const body = await readJsonBody(req);
+          const domain = String(body.domain ?? '');
+          if (!domain.endsWith('.av')) {
+            return sendJson(res, 400, { error: 'Invalid .av domain' });
+          }
+          const targetAv = String(body.target_av ?? domain);
+          const avPath = join(process.cwd(), targetAv);
+          if (!existsSync(avPath)) {
+            return sendJson(res, 404, { error: `Target artifact not found: ${targetAv}` });
+          }
+          const validatorBin = process.env.AV_SCHEMA_VALIDATE
+            ?? join(process.cwd(), '../prime-forge/crates/target/debug/av-schema-validate');
+          try {
+            execFileSync(validatorBin, ['--csl', '--quantum', avPath], { stdio: 'pipe' });
+          } catch (err: unknown) {
+            const msg = err && typeof err === 'object' && 'stderr' in err
+              ? String((err as { stderr: Buffer }).stderr)
+              : 'CSL gate rejected artifact';
+            return sendJson(res, 403, { error: 'CSL gate rejected artifact', detail: msg });
+          }
+          const manifest = {
+            domain,
+            mode: String(body.mode ?? 'head-pointer'),
+            target_av: targetAv,
+            tombstone: null,
+          };
+          writeFileSync(join(domainsDir, `${domain}.json`), JSON.stringify(manifest, null, 2));
+          return sendJson(res, 200, manifest);
+        }
+      }
+
+      // Serve embedded .av file payloads as HTML when Host is <name>.av
+      const reqHost = (req.headers.host ?? '').split(':')[0];
+      if (req.method === 'GET' && reqHost.endsWith('.av')) {
+        const domainJsonPath = join(config.dataDir, 'domains', `${reqHost}.json`);
+        let avPath = join(process.cwd(), reqHost);
+        let contractMode = 'immutable';
+
+        if (existsSync(domainJsonPath)) {
+          const domainCfg = JSON.parse(readFileSync(domainJsonPath, 'utf8')) as {
+            domain?: string;
+            mode?: string;
+            target_av?: string;
+            tombstone?: unknown;
+          };
+          contractMode = domainCfg.mode ?? 'head-pointer';
+          if (contractMode === 'tombstone') {
+            return sendJson(res, 410, {
+              error: 'Retracted',
+              domain: reqHost,
+              tombstone: domainCfg.tombstone ?? { reason: 'Local retraction' },
+            });
+          }
+          if (domainCfg.target_av) {
+            avPath = join(process.cwd(), domainCfg.target_av);
+          }
+        }
+
+        if (existsSync(avPath)) {
+          const validatorBin = process.env.AV_SCHEMA_VALIDATE
+            ?? join(process.cwd(), '../prime-forge/crates/target/debug/av-schema-validate');
+          try {
+            execFileSync(validatorBin, ['--csl', '--quantum', avPath], { stdio: 'pipe' });
+          } catch (err: unknown) {
+            const msg = err && typeof err === 'object' && 'stderr' in err
+              ? String((err as { stderr: Buffer }).stderr)
+              : 'CSL gate rejected artifact';
+            res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+            return res.end(`403 Forbidden (Ξ-Constitution CSL Gate)\n${msg}`);
+          }
+          const raw = readFileSync(avPath, 'utf8').replace(/\r\n/g, '\n');
+          const lines = raw.split('\n');
+          const tStart = lines.indexOf('tensors:');
+          const mStart = lines.indexOf('meta:');
+          if (tStart !== -1 && mStart > tStart) {
+            const entries: Array<[string, Buffer]> = [];
+            for (const line of lines.slice(tStart + 1, mStart)) {
+              const m = line.match(/^\s+file_([^:]+):\s+"([^"]+)"$/);
+              if (m) entries.push([m[1], Buffer.from(m[2], 'base64')]);
+            }
+            const reqPath = url.pathname.replace(/^\/+/, '');
+            if (reqPath) {
+              const found = entries.find(([k]) => k === reqPath);
+              if (found) {
+                const ct = reqPath.endsWith('_json') ? 'application/json; charset=utf-8'
+                  : reqPath.endsWith('_js') ? 'application/javascript; charset=utf-8'
+                  : reqPath.endsWith('_css') ? 'text/css; charset=utf-8'
+                  : reqPath.endsWith('_html') ? 'text/html; charset=utf-8'
+                  : 'text/plain; charset=utf-8';
+                res.writeHead(200, { 'Content-Type': ct, 'Content-Length': found[1].length });
+                return res.end(found[1]);
+              }
+              res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+              return res.end('File not found in .av payload');
+            }
+            const badge = '<span style="display:inline-block;padding:2px 8px;border-radius:12px;background:#0f5132;color:#d1e7dd;font-size:12px;font-family:sans-serif;margin-left:8px;">&#x1F512; IMMUTABLE</span>';
+            const html = `<!doctype html><html><head><meta charset="utf-8"><title>${reqHost}</title></head><body><h1>${reqHost}${badge}</h1><p>${entries.length} embedded files</p><ul>${entries.map(([k]) => `<li><a href="/${k}"><code>${k}</code></a></li>`).join('')}</ul></body></html>`;
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+            return res.end(html);
+          }
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/av/register') {
+        const body = (await readJsonBody(req)) as unknown as HoloArtifact;
+        const decision = await resolver.register(body);
+        return sendJson(res, decision.allowed ? 201 : 400, decision);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/av/execute') {
+        const body = await readJsonBody(req);
+        const domain = typeof body.domain === 'string' ? body.domain : defaultDomain;
+        const input = (typeof body.input === 'object' && body.input !== null ? body.input : {}) as Record<string, unknown>;
+        const result = await runtime.execute(domain, input);
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/av/manifest' || (url.pathname === '/' && !config.upstreamUrl))) {
+        const hostHeader = req.headers.host?.split(':')[0];
+        const queryDomain = url.searchParams.get('domain');
+        const targetDomain = queryDomain ?? (hostHeader?.endsWith('.av') ? hostHeader : defaultDomain);
+        const artifact = resolver.resolve(targetDomain);
+        if (!artifact) {
+          return sendJson(res, 404, { error: `Unknown .av domain: ${targetDomain}` });
+        }
+        if (url.pathname === '/' && artifact.payload && typeof (artifact.payload as Record<string, unknown>).html === 'string') {
+          if (!artifact.coneVerified) {
+            res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Cone verification failed.');
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end((artifact.payload as Record<string, unknown>).html as string);
+          return;
+        }
+        return sendJson(res, 200, {
+          domain: artifact.domain,
+          artifactId: artifact.id,
+          lipschitzBound: artifact.lipschitzBound,
+          coneVerified: artifact.coneVerified,
+          payload: artifact.payload,
+        });
+      }
+
+      if (config.upstreamUrl) {
+        const upstream = new URL(config.upstreamUrl);
+        const proxyReq = httpRequest(
+          {
+            hostname: upstream.hostname,
+            port: upstream.port || 80,
+            path: req.url ?? '/',
+            method: req.method,
+            headers: {
+              ...req.headers,
+              host: upstream.host,
+              'x-forwarded-host': req.headers.host ?? defaultDomain,
+              'x-sovereign-domain': defaultDomain,
+            },
+          },
+          (proxyRes) => {
+            res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+            proxyRes.pipe(res);
+          },
+        );
+        proxyReq.on('error', (err) => {
+          sendJson(res, 502, { error: `Upstream unreachable (${config.upstreamUrl}): ${err.message}` });
+        });
+        req.pipe(proxyReq);
+        return;
+      }
+
+      return sendJson(res, 404, { error: 'Not Found' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return sendJson(res, 500, { error: message });
+    }
+  };
+
+  let server: Server;
+  if (config.tls) {
+    const creds = await anchor.issueCert(defaultDomain);
+    server = createHttpsServer({ key: creds.key, cert: creds.cert, ca: creds.ca }, requestHandler);
+  } else {
+    server = createHttpServer(requestHandler);
+  }
+
+  return {
+    server,
+    dag,
+    resolver,
+    runtime,
+    anchor,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
