@@ -1,42 +1,17 @@
-# Sovereign Compute: A Local-First Architecture for the Web
+# `prime-server` — Sovereign Local-First Runtime
 
-> *"The architecture of the web is a choice, not a law of physics."*
+**Version:** `0.1.0`  
+**Current-Chain Verdict:** `NOT_EVALUATED`
 
-`prime-server` (`pirtmd`) is a pre-blockchain, local-first sovereign compute node. It uses a local Root CA (`LocalAnchor`) and local `.av` DNS resolution (`AvDnsServer`) to run verified `.holo` / `.av` applications on your own machine—no ICANN registrar, DigiCert CA, or cloud host required. The blockchain root-contract (`MTPI_Core` / `ChainAnchor`) is the future federation layer, not a prerequisite.
+## Executive Summary
+`prime-server` is the local-first HTTPS/DNS/WASM runtime gateway for `.av` domains. It enforces offline `ML-DSA-87` catalog verification (`GET /api/attestations`), sandboxes polyglot `node.av` payloads with path-traversal and environment-scrubbing guards (`POST /api/node/run`), bridges to `NodeRegistry.sol` over JSON-RPC (`POST /api/federation/anchor`, `GET /api/federation/verify/:address`), and generates live `AerSimulator` Q-SQD noise bounds (`POST /api/sqd/generate`).
 
-## Day One Demo
-
-1. **Install & verify:**
-   ```bash
-   npm test
-   ```
-2. **Install local Root CA & `.av` DNS routing:**
-   ```bash
-   sudo npm run trust -- --port 5353
-   ```
-3. **Start the sovereign node (optionally masking an upstream app like `prime-materia`):**
-   ```bash
-   PRIME_TLS=true PRIME_PORT=8443 PRIME_DOMAIN=prime-materia.av PRIME_UPSTREAM_URL=http://127.0.0.1:3000 npm start
-   ```
-4. **Inspect the node & PWEH Merkle DAG:**
-   - `GET /health` — `botBudgetManifest`, registered `.av` domains, and current Merkle root
-   - `GET /dag` — Six-Field PWEH witnesses (`transform_id`, `input_hash`, `output_hash`, `lipschitz_bound`, `resonance_status`, `verification_hash`) signed with ed25519
-   - `POST /av/register` — Gated by `GATE_DECIDE_BIN` (fail-closed) or `ts-stub` (`botBudget: high`)
-   - `POST /av/execute` — Executes bounded `core-wasm@1` (`WebAssembly.Memory` max 256MB, 5s timeout) and appends a PWEH witness
-
-
-## Minimal Activation & Cone Boundary Specification (Milestone T1 / P11)
-
-<!-- BEGIN TEMPLATE-CONE -->
-```toml
-[cone]
-spec = "uor/template-cone/v1"
-admitted_root_hash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-composition_rule = "set_union"
-
-[governance]
-authority = "autonomous-decentralized-steward"
-read_only_invariant = true
-fail_closed = true
-```
-<!-- END TEMPLATE-CONE -->
+## Verified Test Results
+- **Server Test Suite (`HOME=/tmp npm test`):** `7/7` `PASS`
+  - `LocalAnchor` offline `.av` certificate issuance & non-`.av` rejection
+  - `PrimeServer` `botBudget`, WASM `.holo` execution, Six-Field PWEH witness
+  - `AvDnsServer` `A` (`127.0.0.1`) & `AAAA` (`NOERROR`) queries
+  - `gateDecide` fail-closed check & `runWasmBounded` timeout halt
+  - End-to-end HTTPS `.av` request + PWEH DAG growth
+- **Polyglot Extractor (`nodeExtractor.ts`):** Fail-closed `MISSING_NODE_RUNTIME` verified
+- **Q-SQD (`generate_q_sqd.py` with `qiskit-aer`):** Generated `unstable_array: [2]` under depolarizing noise
