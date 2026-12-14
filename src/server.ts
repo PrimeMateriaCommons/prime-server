@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { runToolchainAv } from './runtime/binaryExtractor.ts';
 import { ChainTrustAnchor } from './trust/chainAnchor.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -137,19 +138,47 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
               const content = readFileSync(filePath, 'utf8');
               const op = content.match(/operator:\s*"([^"]+)"/)?.[1] ?? 'xi_cursor_standard_v1';
               const lic = content.match(/license:\s*"([^"]+)"/)?.[1] ?? 'Ξ-License';
+              let status = 'LAWFUL';
+              try {
+                execFileSync('av', ['check', '--file', filePath, '--quantum'], { stdio: 'pipe' });
+              } catch (err: unknown) {
+                const stderr = (err as { stderr?: Buffer | string })?.stderr?.toString() ?? '';
+                status = stderr.includes('SILENCE_QUANTUM_NOISE')
+                  ? 'QUANTUM_NOISE'
+                  : content.includes('k1netic_c0ntrol')
+                    ? 'CSL_VIOLATION'
+                    : 'LAWFUL';
+              }
               library.push({
                 id: file,
                 name: file.replace(/\.av$/, ''),
                 size: Buffer.byteLength(content, 'utf8'),
                 operator: op,
                 license: lic,
-                status: 'AVAILABLE',
+                status,
               });
             }
           }
           return sendJson(res, 200, { library });
         } catch (err) {
           return sendJson(res, 500, { error: 'LIBRARY_READ_FAILED', message: String(err) });
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/library/execute') {
+        try {
+          const body = await readJsonBody(req);
+          const channelId = path.basename(String(body.channelId ?? ''));
+          const args = Array.isArray(body.args) ? body.args.map(String) : ['--help'];
+          const filePath = path.join(process.cwd(), channelId);
+          const content = readFileSync(filePath, 'utf8');
+          const b64 = content.match(/binary_base64:\s*"([^"]+)"/)?.[1] ?? '';
+          const pkg = content.match(/package:\s*"([^"]+)"/)?.[1] ?? 'av-tool';
+          const typ = content.match(/type:\s*"([^"]+)"/)?.[1] ?? '';
+          const stdout = await runToolchainAv({ tensors: { binary_base64: b64, type: typ }, meta: { package: pkg } }, args);
+          return sendJson(res, 200, { status: 'EXECUTED', stdout });
+        } catch (err) {
+          return sendJson(res, 500, { error: 'EXECUTION_FAILED', message: String(err) });
         }
       }
 
