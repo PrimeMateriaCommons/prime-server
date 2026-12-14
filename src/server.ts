@@ -126,6 +126,33 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
         }
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/library') {
+        try {
+          const avRoot = path.resolve(process.cwd(), '../.av');
+          const scanDirs = [process.cwd(), avRoot].filter((d) => existsSync(d));
+          const library: Array<{ id: string; name: string; size: number; operator: string; license: string; status: string }> = [];
+          for (const dir of scanDirs) {
+            for (const file of readdirSync(dir).filter((f) => f.endsWith('.av'))) {
+              const filePath = path.join(dir, file);
+              const content = readFileSync(filePath, 'utf8');
+              const op = content.match(/operator:\s*"([^"]+)"/)?.[1] ?? 'xi_cursor_standard_v1';
+              const lic = content.match(/license:\s*"([^"]+)"/)?.[1] ?? 'Ξ-License';
+              library.push({
+                id: file,
+                name: file.replace(/\.av$/, ''),
+                size: Buffer.byteLength(content, 'utf8'),
+                operator: op,
+                license: lic,
+                status: 'AVAILABLE',
+              });
+            }
+          }
+          return sendJson(res, 200, { library });
+        } catch (err) {
+          return sendJson(res, 500, { error: 'LIBRARY_READ_FAILED', message: String(err) });
+        }
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/attestations') {
         const avRoot = path.resolve(process.cwd(), '../.av');
         const catalogPath = path.join(avRoot, 'artifacts.av');
