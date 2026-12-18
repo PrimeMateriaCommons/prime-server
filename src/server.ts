@@ -2,14 +2,27 @@ import { createHash } from 'node:crypto';
 import { runToolchainAv } from './runtime/binaryExtractor.ts';
 import { ChainTrustAnchor } from './trust/chainAnchor.ts';
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest, IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import * as path from 'node:path';
 import { join } from 'node:path';
 import { MerkleDag } from './pweh/witness.ts';
 import { AvResolver, HOST_BOT_BUDGET_MANIFEST, type HoloArtifact, PirtmRuntime } from './runtime/av_resolver.ts';
 import { LocalAnchor } from './trust/anchor.ts';
 import { GatewayTrust } from './trust/gateway.ts';
+import { failClosedKappaCheck, verifyKappaBundle, isObject, isString } from './trust/mlDsaVerifier.ts';
+import { MailboxHost } from './mail/mailbox.ts';
+import { verifyAuthChallenge, extractToken } from './mail/auth.ts';
+import { validateMailEnvelope, validateMailReceipt } from './mail/schemas.ts';
+import { verifyMailboxContract, keygen } from './mail/identity.ts';
+import { verifyMailEnvelope, messageId } from './mail/message.ts';
+import { signDeliveryReceipt, signRecipientReceipt, verifyRecipientReceipt } from './mail/receipt.ts';
+import { getPolicy, decidePolicy } from './mail/policy.ts';
+import { TokenBucketLimiter } from './mail/ratelimit.ts';
+import { appendAuditLog } from './mail/audit.ts';
+import { createMailMetrics, getMailDiskUsageBytes, runRetentionGc } from './mail/retention.ts';
 export interface PrimeServerConfig {
   host?: string;
   port?: number;
@@ -53,6 +66,26 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
   const runtime = new PirtmRuntime(resolver, dag);
   const anchor = new LocalAnchor(config.dataDir);
   const gatewayTrust = new GatewayTrust(join(config.dataDir, 'gateway-trust'));
+  const mailboxHost = new MailboxHost({ dataDir: config.dataDir });
+  const mailMetrics = createMailMetrics();
+  const mailIpLimiter = new TokenBucketLimiter({ capacity: 60, refillPerSec: 5 });
+  let cachedDiskUsageBytes = 0;
+  let cachedDiskUsageAt = 0;
+  const DISK_CACHE_TTL_MS = 30_000;
+
+  // Run retention GC on startup and every 15 minutes
+  runRetentionGc(config.dataDir);
+  setInterval(() => runRetentionGc(config.dataDir), 900_000).unref();
+  let nodeKey: string;
+  let nodePrivateKey: string;
+  if (process.env.AV_NODE_KEY) {
+    nodeKey = process.env.AV_NODE_KEY;
+    nodePrivateKey = process.env.AV_NODE_KEY_PRIVATE ?? '';
+  } else {
+    const nodeKeyPair = keygen();
+    nodeKey = nodeKeyPair.publicKey;
+    nodePrivateKey = nodeKeyPair.privateKey;
+  }
 
   // Register default sovereign .av artifact
   const defaultDomain = config.defaultDomain ?? 'prime.av';
@@ -77,6 +110,23 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
           merkleRoot: dag.root,
           witnessCount: dag.size,
           domains: resolver.listDomains(),
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/avmail/health') {
+        const expectedSession = process.env.PRIME_VAULT_SESSION ?? 'sovereign-vault-dev';
+        if (req.headers['x-av-session'] !== expectedSession) {
+          return sendJson(res, 401, { error: 'Unauthorized: valid X-AV-Session required' });
+        }
+        const now = Date.now();
+        if (now - cachedDiskUsageAt > DISK_CACHE_TTL_MS) {
+          cachedDiskUsageBytes = getMailDiskUsageBytes(config.dataDir);
+          cachedDiskUsageAt = now;
+        }
+        return sendJson(res, 200, {
+          status: 'ok',
+          metrics: mailMetrics,
+          diskUsageBytes: cachedDiskUsageBytes,
         });
       }
 
@@ -180,6 +230,28 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
         } catch (err) {
           return sendJson(res, 500, { error: 'EXECUTION_FAILED', message: String(err) });
         }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/attestations') {
+        const body = await readJsonBody(req);
+        const result = failClosedKappaCheck(body);
+        if (!result.allowed) {
+          return sendJson(res, result.status ?? 403, result.body ?? { error: 'UNSIGNED_KAPPA_CHECK' });
+        }
+        const v = verifyKappaBundle(body);
+        const b = isObject(body) && isObject(body.bundle) ? body.bundle : undefined;
+        const nc = b && isObject(b.nada_contract) ? b.nada_contract : undefined;
+        return sendJson(res, 200, {
+          verified: v.verified,
+          key_id: v.key_id,
+          reason: v.reason,
+          claim_kappa: isString(b?.claim_kappa) ? b.claim_kappa : undefined,
+          theory_kappa: isString(b?.theory_kappa) ? b.theory_kappa : undefined,
+          nada_contract: nc ? {
+            contract: nc.contract ?? undefined,
+            canon: nc.canon ?? undefined,
+          } : undefined,
+        });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/attestations') {
@@ -439,6 +511,187 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
           coneVerified: artifact.coneVerified,
           payload: artifact.payload,
         });
+      }
+
+      // ---- Sovereign mailbox host routes (/avmail/*) ----
+
+      // POST /avmail/auth/nonce?address=<addr> — challenge nonce issuance
+      if (req.method === 'POST' && url.pathname === '/avmail/auth/nonce') {
+        const address = url.searchParams.get('address');
+        if (!address || !address.startsWith('avmail:')) {
+          return sendJson(res, 400, { error: 'INVALID_ADDRESS' });
+        }
+        const nonce = mailboxHost.issueNonce(address);
+        return sendJson(res, 200, { nonce, address, ttl_ms: 300000 });
+      }
+
+      // POST /avmail/auth/session — session creation after signed challenge
+      if (req.method === 'POST' && url.pathname === '/avmail/auth/session') {
+        const body = await readJsonBody(req);
+        const address = String(body.address ?? '');
+        const signature = String(body.signature ?? '');
+        const nonce = String(body.nonce ?? '');
+        const timestamp = String(body.timestamp ?? '');
+        const publicKey = String(body.publicKey ?? '');
+        const generation = Number(body.generation ?? 1);
+        const valid = verifyAuthChallenge(
+          { nonce, address, timestamp },
+          signature,
+          publicKey,
+          generation,
+        );
+        if (!valid) {
+          return sendJson(res, 401, { error: 'INVALID_CHALLENGE' });
+        }
+        const token = mailboxHost.createSession(address);
+        return sendJson(res, 200, { token, address, ttl_ms: 86400000 });
+      }
+
+      // GET /avmail/mailbox/{address} — public fetch of signed mailbox contract
+      if (req.method === 'GET' && url.pathname.startsWith('/avmail/mailbox/')) {
+        const address = url.pathname.slice('/avmail/mailbox/'.length);
+        const result = mailboxHost.getContract(address);
+        if (!result.found) {
+          return sendJson(res, 404, { error: result.error ?? 'MAILBOX_NOT_FOUND' });
+        }
+        return sendJson(res, 200, result.contract);
+      }
+
+      // PUT /avmail/mailbox/{address} — publish/update signed mailbox contract
+      if (req.method === 'PUT' && url.pathname.startsWith('/avmail/mailbox/')) {
+        const address = url.pathname.slice('/avmail/mailbox/'.length);
+        const token = extractToken(req.headers);
+        const body = await readJsonBody(req);
+        const result = mailboxHost.putContract(address, body, token ?? undefined);
+        return sendJson(res, result.status, result.body ?? { error: result.error });
+      }
+
+      // ---- Sovereign message & receipt routes (/avmail/relay, /avmail/message/{id}, /avmail/receipt) ----
+
+      // POST /avmail/relay — sender submits signed envelope; server verifies + stores + issues delivery receipt
+      if (req.method === 'POST' && url.pathname === '/avmail/relay') {
+        const forwarded = process.env.TRUSTED_PROXY === '1'
+          ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+          : '';
+        const clientIp = forwarded || (req.socket.remoteAddress ?? 'unknown');
+        const limit = mailIpLimiter.consume(clientIp);
+        if (!limit.allowed) {
+          mailMetrics.rateLimited += 1;
+          appendAuditLog(config.dataDir, { action: 'rate_limit_block', ip: clientIp, status: 429, reason: 'rate_limited' });
+          res.setHeader('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+          return sendJson(res, 429, { error: 'rate_limited', retryAfterMs: limit.retryAfterMs });
+        }
+        const body = await readJsonBody(req);
+        const envelope = validateMailEnvelope(body);
+
+        // Recipient mailbox contract must exist and verify.
+        const recipient = envelope.to[0];
+        const contractResult = mailboxHost.getContract(recipient);
+        if (!contractResult.found || !contractResult.contract) {
+          return sendJson(res, 404, { error: 'RECIPIENT_NOT_FOUND' });
+        }
+        if (!verifyMailboxContract(contractResult.contract)) {
+          return sendJson(res, 403, { error: 'RECIPIENT_CONTRACT_INVALID' });
+        }
+
+        // Sender signature must verify against envelope.from key.
+        if (!verifyMailEnvelope(envelope, envelope.from)) {
+          return sendJson(res, 403, { error: 'SENDER_SIGNATURE_INVALID' });
+        }
+
+        // Local mailbox policy check at relay time (E5).
+        // The recipient decides who can reach them — no global reputation, no backscatter.
+        const policy = getPolicy(contractResult.contract);
+        const decision = decidePolicy(
+          policy,
+          envelope.from,
+          false,   // allowlist: no allowlist field on contract yet; sender not listed
+          false,   // stamp: no stamp carried in E3 envelope
+          false,   // request: no approved introduction yet
+        );
+        if (!decision.allowed) {
+          return sendJson(res, 403, { error: 'POLICY_REJECTED', detail: `accept=${policy.accept}` });
+        }
+
+        // Content-addressed message id = sha256(canonical unsigned envelope).
+        const id = messageId(envelope as unknown as Record<string, unknown>);
+        const messagesDir = join(config.dataDir, 'mail', 'messages');
+        mkdirSync(messagesDir, { recursive: true });
+        const messagePath = join(messagesDir, `${id}.av`);
+
+        // Idempotent dedup: duplicate id → return existing delivery receipt, do not re-store.
+        const deliveryReceiptPath = join(config.dataDir, 'mail', 'receipts', id, 'delivery.av');
+        if (existsSync(messagePath)) {
+          const existing = readFileSync(deliveryReceiptPath, 'utf8');
+          return sendJson(res, 200, { status: 'duplicate', message: id, receipt: JSON.parse(existing) });
+        }
+
+        // Store ciphertext (encrypted body handled client-side E4; we store verbatim).
+        try {
+          writeFileSync(messagePath, JSON.stringify(envelope, null, 2), 'utf8');
+        } catch (err) {
+          return sendJson(res, 500, { error: 'STORAGE_FAILED', detail: err instanceof Error ? err.message : String(err) });
+        }
+
+        // Issue server delivery receipt signed by node key.
+        const deliveryReceipt = signDeliveryReceipt(
+          {
+            av: 'av/mail-delivery-receipt/v1',
+            message: id,
+            recipient,
+            received_at: new Date().toISOString(),
+            sig: { alg: 'ed25519', key: nodeKey, value: '' },
+          },
+          nodePrivateKey,
+        );
+        mkdirSync(join(config.dataDir, 'mail', 'receipts', id), { recursive: true });
+        writeFileSync(deliveryReceiptPath, JSON.stringify(deliveryReceipt, null, 2), 'utf8');
+
+        return sendJson(res, 200, { status: 'delivered', message: id, receipt: deliveryReceipt });
+      }
+
+      // GET /avmail/message/{id} — public fetch of stored envelope (ciphertext) by content id
+      if (req.method === 'GET' && url.pathname.startsWith('/avmail/message/')) {
+        const id = url.pathname.slice('/avmail/message/'.length);
+        const messagePath = join(config.dataDir, 'mail', 'messages', `${id}.av`);
+        if (!existsSync(messagePath)) {
+          return sendJson(res, 404, { error: 'MESSAGE_NOT_FOUND' });
+        }
+        const envelope = JSON.parse(readFileSync(messagePath, 'utf8'));
+        return sendJson(res, 200, envelope);
+      }
+
+      // POST /avmail/receipt — recipient submits signed recipient receipt
+      if (req.method === 'POST' && url.pathname === '/avmail/receipt') {
+        const body = await readJsonBody(req);
+        const receipt = validateMailReceipt(body);
+
+        // Recipient receipt must be signed by a valid key (recipient's owner key).
+        if (!verifyRecipientReceipt(receipt)) {
+          return sendJson(res, 403, { error: 'RECIPIENT_RECEIPT_SIGNATURE_INVALID' });
+        }
+
+        // Message must exist.
+        const messagePath = join(config.dataDir, 'mail', 'messages', `${receipt.message}.av`);
+        if (!existsSync(messagePath)) {
+          return sendJson(res, 404, { error: 'MESSAGE_NOT_FOUND' });
+        }
+
+        const recipientReceiptPath = join(
+          config.dataDir,
+          'mail',
+          'receipts',
+          receipt.message,
+          'recipient.av',
+        );
+        try {
+          mkdirSync(join(config.dataDir, 'mail', 'receipts', receipt.message), { recursive: true });
+          writeFileSync(recipientReceiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+        } catch (err) {
+          return sendJson(res, 500, { error: 'STORAGE_FAILED', detail: err instanceof Error ? err.message : String(err) });
+        }
+
+        return sendJson(res, 200, { status: 'received', message: receipt.message, receipt });
       }
 
       if (config.upstreamUrl) {

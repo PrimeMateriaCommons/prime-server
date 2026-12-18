@@ -60,7 +60,7 @@ export class GatewayTrust {
     const gw = this.listPinned().find((g) => g.id === gatewayId);
     if (!gw) return false;
     try {
-      return edVerify('ed25519', Buffer.from(payload, 'utf8'), gw.publicKeyPem, Buffer.from(signatureBase64, 'base64'));
+      return edVerify(null, Buffer.from(payload, 'utf8'), gw.publicKeyPem, Buffer.from(signatureBase64, 'base64'));
     } catch {
       return false;
     }
