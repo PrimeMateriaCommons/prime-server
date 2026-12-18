@@ -1,0 +1,8 @@
+{
+  "name": "prime-server",
+  "short_name": "prime-server",
+  "start_url": "/ui",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117"
+}

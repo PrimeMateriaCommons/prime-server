@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>prime-server — Sovereign Runtime &amp; .av Mail</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0d1117; --fg: #e6edf3; --card: #161b22; --border: #30363d; --accent: #58a6ff; }
+    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 1.5rem; }
+    nav[role="tablist"] { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+    button[role="tab"] { background: var(--card); color: var(--fg); border: 1px solid var(--border); padding: 0.5rem 1rem; cursor: pointer; border-radius: 6px; }
+    button[role="tab"][aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+    section[role="tabpanel"] { background: var(--card); border: 1px solid var(--border); padding: 1rem; border-radius: 8px; }
+    pre { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>prime-server</h1>
+    <p id="wasm-status">Loading WASM module…</p>
+  </header>
+  <nav role="tablist" aria-label="prime-server sections">
+    <button role="tab" aria-selected="true" aria-controls="panel-runtime" id="tab-runtime">Runtime &amp; Trust</button>
+    <button role="tab" aria-selected="false" aria-controls="panel-mail" id="tab-mail">Sovereign .av Mail</button>
+    <button role="tab" aria-selected="false" aria-controls="panel-federation" id="tab-federation">Domains &amp; Federation</button>
+  </nav>
+  <main>
+    <section role="tabpanel" id="panel-runtime" aria-labelledby="tab-runtime">
+      <h2>Runtime &amp; Trust</h2>
+      <div>
+        <button id="btn-dag" type="button">Inspect /dag</button>
+        <button id="btn-attestations" type="button">Inspect /api/attestations</button>
+        <input id="input-vault-session" type="password" placeholder="X-AV-Session" aria-label="Vault session" />
+        <button id="btn-mail-health" type="button">Inspect /avmail/health</button>
+      </div>
+      <pre id="health-out">Fetching /health…</pre>
+    </section>
+    <section role="tabpanel" id="panel-mail" aria-labelledby="tab-mail" hidden>
+      <h2>Sovereign .av Mail (E0–E12)</h2>
+      <p>Client-side Ed25519/X25519 key custody. SMTP gateway (<code>/api/mail/deliver</code>) is untrusted/yellow-bridge badged.</p>
+      <div>
+        <button id="btn-keygen" type="button">Generate Local Ed25519 Keypair</button>
+        <input id="input-addr" type="text" placeholder="avmail:..." aria-label="Mailbox address" />
+        <button id="btn-auth" type="button">Authenticate Inbox</button>
+        <button id="btn-inbox" type="button">Fetch Inbox</button>
+      </div>
+      <div>
+        <label><input id="chk-declassify" type="checkbox" /> Explicitly declassify for transmission (E11)</label>
+      </div>
+      <pre id="mail-auth-out">No local keypair loaded.</pre>
+    </section>
+    <section role="tabpanel" id="panel-federation" aria-labelledby="tab-federation" hidden>
+      <h2>Domains &amp; Federation</h2>
+      <p>Manage <code>/api/domains</code> and <code>/api/federation/*</code>.</p>
+      <button id="btn-domains" type="button">List /api/domains</button>
+      <pre id="federation-out"></pre>
+    </section>
+  </main>
+  <script type="module">
+    const tabs = document.querySelectorAll('[role="tab"]');
+    const panels = document.querySelectorAll('[role="tabpanel"]');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        tabs.forEach((t) => t.setAttribute('aria-selected', 'false'));
+        panels.forEach((p) => (p.hidden = true));
+        tab.setAttribute('aria-selected', 'true');
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = false;
+      });
+    });
+
+    const wasm = await WebAssembly.instantiateStreaming(fetch('/ui/prime_server_ui.wasm'));
+    const { memory, ui_capabilities_ptr, ui_capabilities_len } = wasm.instance.exports;
+    const bytes = new Uint8Array(memory.buffer, ui_capabilities_ptr(), ui_capabilities_len());
+    document.getElementById('wasm-status').textContent = new TextDecoder().decode(bytes);
+
+    const health = await fetch('/health').then((r) => r.json());
+    const healthOut = document.getElementById('health-out');
+    healthOut.textContent = JSON.stringify(health, null, 2);
+
+    import { fetchDag, fetchAttestations, fetchMailHealth, fetchDomains } from '/ui/console.js';
+    document.getElementById('btn-dag').addEventListener('click', async () => {
+      healthOut.textContent = JSON.stringify(await fetchDag(), null, 2);
+    });
+    document.getElementById('btn-attestations').addEventListener('click', async () => {
+      healthOut.textContent = JSON.stringify(await fetchAttestations(), null, 2);
+    });
+    document.getElementById('btn-mail-health').addEventListener('click', async () => {
+      const s = document.getElementById('input-vault-session').value;
+      try {
+        healthOut.textContent = JSON.stringify(await fetchMailHealth(s), null, 2);
+      } catch (err) {
+        healthOut.textContent = `Mail health error: ${err.message}`;
+      }
+    });
+    document.getElementById('btn-domains').addEventListener('click', async () => {
+      const s = document.getElementById('input-vault-session').value;
+      const fedOut = document.getElementById('federation-out');
+      try {
+        fedOut.textContent = JSON.stringify(await fetchDomains(s), null, 2);
+      } catch (err) {
+        fedOut.textContent = `Domains error: ${err.message}`;
+      }
+    });
+
+    import { generateAndStoreKeyPair, loadKeyPair, authenticateMailbox } from '/ui/keycustody.js';
+    import { fetchInbox } from '/ui/mailclient.js';
+    const authOut = document.getElementById('mail-auth-out');
+    let sessionToken = null;
+    const existing = await loadKeyPair().catch(() => null);
+    if (existing) authOut.textContent = `Loaded key: ${existing.pubB64.slice(0, 24)}...`;
+
+    document.getElementById('btn-keygen').addEventListener('click', async () => {
+      const { publicKeyB64 } = await generateAndStoreKeyPair();
+      authOut.textContent = `Generated Ed25519 key: ${publicKeyB64.slice(0, 24)}...`;
+    });
+
+    document.getElementById('btn-auth').addEventListener('click', async () => {
+      const addr = document.getElementById('input-addr').value.trim();
+      try {
+        const session = await authenticateMailbox(addr);
+        sessionToken = session.token ?? null;
+        authOut.textContent = `Authenticated: ${JSON.stringify(session)}`;
+      } catch (err) {
+        authOut.textContent = `Auth error: ${err.message}`;
+      }
+    });
+
+    document.getElementById('btn-inbox').addEventListener('click', async () => {
+      const addr = document.getElementById('input-addr').value.trim();
+      try {
+        const inbox = await fetchInbox(addr, sessionToken ?? '');
+        authOut.textContent = JSON.stringify(inbox, null, 2);
+      } catch (err) {
+        authOut.textContent = `Inbox error: ${err.message}`;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -14,6 +14,12 @@ jobs:
           node-version: '24'
       - name: Install dependencies
         run: npm ci
+      - name: Build WASM UI
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.100.0
+          mkdir -p dist/ui
+          rustc +1.100.0 --target wasm32-unknown-unknown --crate-type cdylib -O --remap-path-prefix "${{ github.workspace }}=/build" ui/src/lib.rs -o dist/ui/prime_server_ui.wasm
       - name: Run S5 governance hook
         run: python3 scripts/s5-markdown-hook.py
       - name: Run tests, benchmarks, and generate report

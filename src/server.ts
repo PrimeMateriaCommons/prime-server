@@ -102,6 +102,30 @@ export async function createPrimeServer(config: PrimeServerConfig): Promise<Prim
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
+      if (req.method === 'GET' && (url.pathname === '/ui' || url.pathname.startsWith('/ui/'))) {
+        const rel = url.pathname === '/ui' || url.pathname === '/ui/' ? 'index.html' : url.pathname.slice('/ui/'.length);
+        const safeRel = path.basename(rel);
+        const uiFile = path.join(process.cwd(), 'dist', 'ui', safeRel);
+        if (!existsSync(uiFile)) {
+          return sendJson(res, 404, { error: 'UI asset not found' });
+        }
+        const mime = safeRel.endsWith('.wasm')
+          ? 'application/wasm'
+          : safeRel.endsWith('.html')
+            ? 'text/html; charset=utf-8'
+            : safeRel.endsWith('.js')
+              ? 'application/javascript; charset=utf-8'
+              : safeRel.endsWith('.json')
+                ? 'application/manifest+json; charset=utf-8'
+                : 'application/octet-stream';
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; connect-src 'self'; style-src 'self' 'unsafe-inline'",
+        });
+        res.end(readFileSync(uiFile));
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/health') {
         return sendJson(res, 200, {
           status: 'ok',

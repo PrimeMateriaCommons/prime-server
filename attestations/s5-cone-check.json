@@ -3,8 +3,8 @@
   "subject": [
     {
       "name": "contracts/",
-      "file_count": 1,
-      "total_files": 18,
+      "file_count": 5,
+      "total_files": 22,
       "adjacency_edges": 0
     }
   ],
@@ -13,7 +13,7 @@
     "scope": "apps/.av/contracts/ (docs/ absent; S0-S9 markdown contracts reside in contracts/)",
     "signing_mode": "ML-DSA-87 (declared departure from S2 Sigstore/GPG pending S2 contract update)",
     "S5_1_headers_present": true,
-    "S5_1_header_coverage": "1/18",
+    "S5_1_header_coverage": "5/22",
     "S5_2_recompute_match": true,
     "S5_3_S5_4_adjacency_norm_1": 0.0,
     "S5_4_contractivity_satisfied": true,
